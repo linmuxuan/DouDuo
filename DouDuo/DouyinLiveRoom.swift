@@ -1841,7 +1841,10 @@ struct DYLiveFeed: View {
             model.invalidateFollowLive()
             Task { await model.loadFollowLive(bridge) }
         }
-        .onDisappear { dismissPreviewOverlays(); scrollEndTask?.cancel(); cancelFollowPick(); model.deactivate(); chat.close() }
+        .onDisappear { dismissPreviewOverlays(); scrollEndTask?.cancel(); cancelFollowPick(); model.deactivate(); chat.close()
+            // 离开直播频道必须把方向还给系统：横屏是直播间自己的状态，别带回推荐页
+            DYLiveOrientation.shared.followSystem()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { applyKeyboard($0) }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardOverlap = 0
@@ -2567,6 +2570,8 @@ private struct DYLiveRoomPage: View {
     /// 双击屏幕点赞：返回给用户看的提示（nil = 点上了或静默忽略）
     var onLike: () async -> String? = { nil }
     var showsPreviewFill = true
+    /// 横屏观看的状态镜像：系统的旋转回调不会通知 SwiftUI，靠这个单例的 @Published 驱动按钮
+    @StateObject private var orientation = DYLiveOrientation.shared
     /// 双击点赞时屏幕上冒的爱心（每次点击一个，带触点位置）
     @State private var likeHearts: [DYLiveLikeHeart] = []
     @State private var likeToast: String?
@@ -2720,6 +2725,11 @@ private struct DYLiveRoomPage: View {
                                     .accessibilityIdentifier("live.room.share")
                                     Menu {
                                     Button("清屏", systemImage: "rectangle") { model.clean = true }
+                                    Button((orientation.landscape || geo.size.width > geo.size.height) ? "退出横屏" : "横屏观看",
+                                           systemImage: (orientation.landscape || geo.size.width > geo.size.height) ? "rectangle.portrait" : "rectangle.landscape.rotate") {
+                                        orientation.switchFrom(orientation.landscape || geo.size.width > geo.size.height)
+                                    }
+                                    .accessibilityIdentifier("live.room.landscape.menu")
                                     Toggle("静音", systemImage: "speaker.slash", isOn: $model.muted)
                                     Toggle("后台播放", systemImage: "speaker.wave.2", isOn: $backgroundSound)
                                         .accessibilityIdentifier("live.room.backgroundSound")
@@ -2754,8 +2764,8 @@ private struct DYLiveRoomPage: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(.leading, 18)
-                    .padding(.trailing, hSize == .compact ? 82 : 18)
+                    .padding(.leading, 18 + (geo.size.width > geo.size.height ? geo.safeAreaInsets.leading : 0))
+                    .padding(.trailing, (hSize == .compact ? 82 : 18) + (geo.size.width > geo.size.height ? geo.safeAreaInsets.trailing : 0))
                     .padding(.top, topInset)
                     .padding(.bottom, DYLiveKeyboardLayout.bottomPadding(
                         safeBottom: geo.safeAreaInsets.bottom,
@@ -2795,11 +2805,13 @@ private struct DYLiveRoomPage: View {
                     .padding(.horizontal, 14)
                     .padding(.bottom, max(geo.safeAreaInsets.bottom, 12) + 28)
                     .overlay(alignment: .topTrailing) {
-                        // 预览也一直有铺满按钮；右边距让开外屏右侧的时间 / 信号和摄像头
+                        // 预览态这里只留铺满按钮；横屏按钮统一放到画面右侧居中，不再挤进右上角。
+                        // 横屏时刘海/灵动岛这一侧的安全区非零，补上才不会被切掉。
                         if isCurrent, showsPreviewFill {
                             fillButton
                                 .padding(.top, topInset)
-                                .padding(.trailing, hSize == .compact ? 82 : 18)
+                                .padding(.trailing, (hSize == .compact ? 82 : 18)
+                                    + (geo.size.width > geo.size.height ? geo.safeAreaInsets.trailing : 0))
                         }
                     }
                 }
@@ -2810,6 +2822,15 @@ private struct DYLiveRoomPage: View {
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .foregroundStyle(foreground)
+            .overlay(alignment: .topLeading) {
+                // 横屏按钮跟画面走：右边缘内缩（横屏时再让开刘海侧安全区），垂直居中。
+                // 不再顶进主播栏那一排，也不跟底部输入框/关闭按钮抢宽度。
+                if isCurrent, !model.clean {
+                    landscapeButton
+                        .position(x: video.maxX - Self.landscapeButtonInset(geo),
+                                  y: video.midY)
+                }
+            }
             .overlay {
                 // 双击点赞的爱心：在触点冒出、上飘、淡出；不吃点击，不挡任何控件
                 ZStack {
@@ -2840,6 +2861,12 @@ private struct DYLiveRoomPage: View {
     }
 
     private func topInsetForToast(_ geo: GeometryProxy) -> CGFloat { max(geo.safeAreaInsets.top, 20) + 56 }
+
+    /// 按钮中心到画面右边缘的距离。竖屏贴边 26pt；横屏刘海一侧安全区通常 44~59pt，
+    /// 再留 26pt 给按钮自身，整颗按钮刚好落在可用区域的边缘内，不会被系统手势区吞掉。
+    private static func landscapeButtonInset(_ geo: GeometryProxy) -> CGFloat {
+        max(26, geo.safeAreaInsets.trailing + 26)
+    }
 
     private var avatar: some View {
         CachedAsyncImage(url: room.avatar.flatMap(URL.init(string:))) { $0.resizable().scaledToFill() }
@@ -2964,6 +2991,11 @@ private struct DYLiveRoomPage: View {
             }
         }
         .fixedSize()
+    }
+
+    /// 横屏观看 / 退出横屏：真旋转窗口并锁方向，实现见 DYLiveLandscape.swift
+    private var landscapeButton: some View {
+        DYLiveLandscapeButton(tint: theme.media.onMedia.color(for: scheme))
     }
 
     /// 铺满 / 还原（预览和进房都一直显示）：画面和屏幕同方向时裁剪铺满（横对横、竖对竖）；方向不同点了画面不变
