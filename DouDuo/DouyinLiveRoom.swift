@@ -3008,12 +3008,22 @@ private struct DYLiveRoomPage: View {
             .overlay(alignment: .topLeading) {
                 // 横屏挂机只留观看人数：主播名、点赞、输入框、返回键都收起来，弹幕照飞。
                 if chromeDimmed {
-                    viewerStrip(avatars: false)
-                        .padding(.leading, 18 + geo.safeAreaInsets.leading)
-                        .padding(.top, topInset + 4)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                        .accessibilityIdentifier("live.room.online.idle")
+                    HStack(spacing: 6) {
+                        if stats.online != nil {
+                            viewerStrip(avatars: false)
+                        } else if !room.viewers.isEmpty {
+                            // 弱网还没收到在线人数消息时，退回列表页带来的「xx 在看」
+                            Text("\(room.viewers)人在看")
+                                .font(.footnote.weight(.semibold)).monospacedDigit()
+                                .padding(.horizontal, 10).frame(height: 30)
+                                .background(Capsule().fill(.black.opacity(0.28)))
+                        }
+                    }
+                    .padding(.leading, 18 + geo.safeAreaInsets.leading)
+                    .padding(.top, topInset + 4)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("live.room.online.idle")
                 }
             }
             .overlay {
